@@ -7,7 +7,8 @@ from urllib.parse import unquote, urlparse
 import click
 from functools import wraps
 
-from flask import Flask, render_template, request, redirect, url_for, flash, abort, jsonify, send_from_directory
+from flask import Flask, render_template, request, redirect, url_for, flash, abort, jsonify, send_from_directory, \
+    send_file
 from flask_login import UserMixin, LoginManager, login_user, logout_user, login_required, current_user
 from flask_sqlalchemy import SQLAlchemy
 from sqlalchemy import ForeignKey, Date, DateTime, func
@@ -1209,6 +1210,18 @@ def student_registration():
 @registration_required("teacher")
 def teacher_registration():
     return render_template("admin/teacher_registration.html")
+
+
+# The guardians' Android app, shared as a link; public, since guardians download it before they can log in
+APP_APK_PATH = os.path.join(app.root_path, "static", "app", "al_aqsa.apk")
+
+
+@app.route("/download-app")
+def download_app():
+    if not os.path.isfile(APP_APK_PATH):
+        abort(404)
+    return send_file(APP_APK_PATH, mimetype="application/vnd.android.package-archive",
+                     as_attachment=True, download_name="al_aqsa.apk", max_age=0)
 
 
 @app.route("/about")
