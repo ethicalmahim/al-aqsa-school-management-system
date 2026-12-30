@@ -5,6 +5,7 @@ import json
 from urllib.parse import unquote, urlparse
 
 import click
+from functools import wraps
 
 from flask import Flask, render_template, request, redirect, url_for, flash, abort, jsonify, send_from_directory
 from flask_login import UserMixin, LoginManager, login_user, logout_user, login_required, current_user
@@ -91,6 +92,15 @@ class User(db.Model, UserMixin):
     has_qr_code_access: Mapped[bool] = mapped_column(default=True)
     has_comment_access: Mapped[bool] = mapped_column(default=True)
     has_notice_access: Mapped[bool] = mapped_column(default=True)
+    # Internal accounts and its four sections (Service Admins only; Admins always have them)
+    has_internal_accounts_access: Mapped[bool] = mapped_column(default=True)
+    has_income_access: Mapped[bool] = mapped_column(default=True)
+    has_expense_access: Mapped[bool] = mapped_column(default=True)
+    has_datasheet_access: Mapped[bool] = mapped_column(default=True)
+    has_balance_sheet_access: Mapped[bool] = mapped_column(default=True)
+    # Student and Teacher Registration (Service Admins only; Admins always have them)
+    has_student_registration_access: Mapped[bool] = mapped_column(default=True)
+    has_teacher_registration_access: Mapped[bool] = mapped_column(default=False)
 
     def set_password(self, password):
         self.password_hash = generate_password_hash(password)
@@ -359,6 +369,9 @@ class Payment(db.Model):
     collected_by: Mapped[str] = mapped_column()
     tuition_paid: Mapped[float] = mapped_column()
     misc_paid: Mapped[float] = mapped_column()
+    # Discounts given on this save: they lower the due but are not income (not in the data sheet)
+    tuition_discount: Mapped[float] = mapped_column(default=0.0)
+    misc_discount: Mapped[float] = mapped_column(default=0.0)
     # How the money was recorded in the data sheet, as {income field: amount}
     income: Mapped[str] = mapped_column()
     total_income: Mapped[float] = mapped_column()
@@ -400,10 +413,21 @@ def add_missing_columns():
     """create_all() never alters existing tables, so add columns introduced after the table was created."""
     new_columns = {
         AccountsRecord.__table__.name: {"due_month": "INTEGER", "misc_due": "FLOAT"},
-        Payment.__table__.name: {"misc_due_after": "FLOAT"},
+        Payment.__table__.name: {"misc_due_after": "FLOAT",
+                                 # Payments saved before discounts existed had no discount
+                                 "tuition_discount": "FLOAT NOT NULL DEFAULT 0",
+                                 "misc_discount": "FLOAT NOT NULL DEFAULT 0"},
         DataSheet.__table__.name: {"branch": "VARCHAR"},
         TeacherRecord.__table__.name: {"salary_due": "FLOAT"},
         BalanceSheet.__table__.name: {"branch": "VARCHAR"},
+        # Service Admins made before these options existed keep the internal accounts they had
+        User.__table__.name: {column: "BOOLEAN NOT NULL DEFAULT TRUE"
+                              for column in ("has_internal_accounts_access", "has_income_access",
+                                             "has_expense_access", "has_datasheet_access",
+                                             "has_balance_sheet_access")}
+                              # Service Admins could always register students, but never teachers
+                              | {"has_student_registration_access": "BOOLEAN NOT NULL DEFAULT TRUE",
+                                 "has_teacher_registration_access": "BOOLEAN NOT NULL DEFAULT FALSE"},
         StudentRecord.__table__.name: {"fixed_fee": "FLOAT",
                                        "fixed_exam_fee": "FLOAT",
                                        # Students registered before approvals existed count as approved
@@ -769,10 +793,44 @@ def accounts():
     return render_template("accounts.html", classes=CLASS_NAMES)
 
 
+INTERNAL_ACCOUNTS_SECTIONS = {
+    "income": "has_income_access",
+    "expense": "has_expense_access",
+    "datasheet": "has_datasheet_access",
+    "balance_sheet": "has_balance_sheet_access",
+}
+
+
+def can_open_internal_accounts(section=None):
+    """Admins open every part of internal accounts. A Service Admin needs the internal accounts
+    option, and for a section (income, expense, datasheet, balance_sheet) that section's option too."""
+    if current_user.role == ADMIN_ROLE:
+        return True
+    if current_user.role != SERVICE_ADMIN_ROLE or not current_user.has_internal_accounts_access:
+        return False
+    return section is None or bool(getattr(current_user, INTERNAL_ACCOUNTS_SECTIONS[section]))
+
+
+def internal_accounts_required(section=None):
+    """Refuse (403) anyone who may not open this part of internal accounts. Use under roles_required."""
+    def wrapper(fn):
+        @wraps(fn)
+        def decorated(*args, **kwargs):
+            if not can_open_internal_accounts(section):
+                abort(403)
+            return fn(*args, **kwargs)
+        return decorated
+    return wrapper
+
+
+app.jinja_env.globals["can_open_internal_accounts"] = can_open_internal_accounts
+
+
 # Internal accounts (school income/expense) are staff-only
 @app.route("/internal-accounts")
 @login_required
 @roles_required(ADMIN_ROLE, SERVICE_ADMIN_ROLE)
+@internal_accounts_required()
 def internal_accounts():
     return render_template("internal_accounts.html")
 
@@ -780,6 +838,7 @@ def internal_accounts():
 @app.route("/internal-accounts-income")
 @login_required
 @roles_required(ADMIN_ROLE, SERVICE_ADMIN_ROLE)
+@internal_accounts_required("income")
 def internal_accounts_income():
     return render_template("income.html")
 
@@ -787,6 +846,7 @@ def internal_accounts_income():
 @app.route("/internal-accounts-expense")
 @login_required
 @roles_required(ADMIN_ROLE, SERVICE_ADMIN_ROLE)
+@internal_accounts_required("expense")
 def internal_accounts_expense():
     return render_template("expense.html")
 
@@ -794,6 +854,7 @@ def internal_accounts_expense():
 @app.route("/internal-accounts-datasheet")
 @login_required
 @roles_required(ADMIN_ROLE, SERVICE_ADMIN_ROLE)
+@internal_accounts_required("datasheet")
 def internal_accounts_datasheet():
     return render_template("datasheet.html")
 
@@ -801,6 +862,7 @@ def internal_accounts_datasheet():
 @app.route("/internal-accounts-balance-sheet")
 @login_required
 @roles_required(ADMIN_ROLE, SERVICE_ADMIN_ROLE)
+@internal_accounts_required("balance_sheet")
 def internal_accounts_balance_sheet():
     return render_template("balancesheet.html")
 
@@ -1113,16 +1175,38 @@ def call_services():
                            can_manage=can_manage_phone_numbers())
 
 
+def can_register(kind):
+    """Admins always may; a Service Admin needs the Student / Teacher Registration option."""
+    if current_user.role == ADMIN_ROLE:
+        return True
+    column = {"student": "has_student_registration_access", "teacher": "has_teacher_registration_access"}[kind]
+    return current_user.role == SERVICE_ADMIN_ROLE and bool(getattr(current_user, column))
+
+
+def registration_required(kind):
+    """Refuse (403) anyone who may not use this registration page. Use under roles_required."""
+    def wrapper(fn):
+        @wraps(fn)
+        def decorated(*args, **kwargs):
+            if not can_register(kind):
+                abort(403)
+            return fn(*args, **kwargs)
+        return decorated
+    return wrapper
+
+
 @app.route("/student-registration")
 @login_required
 @roles_required(ADMIN_ROLE, SERVICE_ADMIN_ROLE)
+@registration_required("student")
 def student_registration():
     return render_template("service_admin/student_registration.html")
 
 
 @app.route("/teacher-registration")
 @login_required
-@roles_required(ADMIN_ROLE)
+@roles_required(ADMIN_ROLE, SERVICE_ADMIN_ROLE)
+@registration_required("teacher")
 def teacher_registration():
     return render_template("admin/teacher_registration.html")
 
@@ -1367,6 +1451,7 @@ def add_user():
     qr_code_access = data.get("qr_code", False)
     comment_access = data.get("comments", False)
     notice_access = data.get("notice", False)
+    access_options = {column: bool(data.get(key, False)) for key, column in USER_ACCESS_OPTIONS}
 
     # Simple validation
     if not school_id or not username or not password or not role:
@@ -1386,6 +1471,7 @@ def add_user():
         has_qr_code_access=qr_code_access,
         has_comment_access=comment_access,
         has_notice_access=notice_access,
+        **access_options,
     )
     user.set_password(password)
 
@@ -1393,6 +1479,15 @@ def add_user():
     db.session.commit()
 
     return jsonify({"success": True})
+
+
+# The internal accounts and registration options a user form sends, and the User column each one sets
+USER_ACCESS_OPTIONS = [("internal_accounts", "has_internal_accounts_access"),
+                       ("income", "has_income_access"), ("expense", "has_expense_access"),
+                       ("datasheet", "has_datasheet_access"),
+                       ("balance_sheet", "has_balance_sheet_access"),
+                       ("student_registration", "has_student_registration_access"),
+                       ("teacher_registration", "has_teacher_registration_access")]
 
 
 @app.route("/api/search-users", methods=["POST"])
@@ -1454,6 +1549,7 @@ def search_users():
             "qr_code": u.has_qr_code_access,
             "comments": u.has_comment_access,
             "notice": u.has_notice_access,
+            **{key: getattr(u, column) for key, column in USER_ACCESS_OPTIONS},
         }
 
     users_serialized = [serialize_user(u) for u in users]
@@ -1500,6 +1596,8 @@ def update_user():
     user.has_qr_code_access = qr_code_access
     user.has_comment_access = comments_access
     user.has_notice_access = notice_access
+    for key, column in USER_ACCESS_OPTIONS:
+        setattr(user, column, bool(data.get(key, False)))
 
     db.session.commit()
     return jsonify({"success": True})
@@ -1971,6 +2069,7 @@ MISC_FIELDS = ["admission_fee", "book_fee", "copy_fee", "id_card_fee", "other_in
 @app.route('/api/save-income', methods=['POST'])
 @login_required
 @roles_required(ADMIN_ROLE, SERVICE_ADMIN_ROLE)
+@internal_accounts_required("income")
 def save_income():
     """Collect one student's payment.
 
@@ -1978,9 +2077,11 @@ def save_income():
     amount. The paid amount goes to Monthly Salary
     (if ticked) up to the previous due only, then Exam Fee (if ticked) up to the exam
     fee, and the rest to Others. The selected month's column records the monthly amount, and
-    total - paid becomes the student's due (negative = advance).
+    total - discount - paid becomes the student's due (negative = advance).
     Misc: kept separately in misc_due. Total = misc_due + items; the paid amount covers the items in
-    order, the rest goes to Others, and total - paid becomes the new misc_due.
+    order, the rest goes to Others, and total - discount - paid becomes the new misc_due.
+    A discount only lowers the due: it is not income, so it never reaches the data sheet. It is kept
+    on the Payment so it can be seen later.
     Each save adds one DataSheet row; the data sheet page shows the totals per date.
     """
     data = request.get_json(silent=True) or {}
@@ -2009,6 +2110,8 @@ def save_income():
         tuition_due = read_signed_amount(data, "tuition_due")
         misc_due = read_signed_amount(data, "misc_due")
         misc_paid = read_amount(data, "misc_paid")
+        tuition_discount = read_amount(data, "tuition_discount")
+        misc_discount = read_amount(data, "misc_discount")
         misc_items = {field: read_amount(data.get("misc") or {}, field) for field in MISC_FIELDS}
     except (TypeError, ValueError) as e:
         return jsonify({"success": False, "error": str(e)}), 400
@@ -2032,8 +2135,11 @@ def save_income():
     # The fee checkboxes only choose the payment categories: no amount is added to the total. The
     # total is the stored due (negative = advance), unless the user edited Total Amount.
     total = previous_due if tuition_total is None else tuition_total
-    tuition_used = tuition_paid > 0 or pay_monthly or pay_exam or pay_others or total != previous_due \
-        or (tuition_due is not None and tuition_due != round(total - tuition_paid, 2))
+    tuition_used = tuition_paid > 0 or tuition_discount > 0 or pay_monthly or pay_exam or pay_others \
+        or total != previous_due \
+        or (tuition_due is not None and tuition_due != round(total - tuition_discount - tuition_paid, 2))
+    if tuition_discount > max(0.0, total):
+        return jsonify({"success": False, "error": "The tuition discount cannot be more than the total amount"}), 400
     if tuition_used:
         rest = tuition_paid
         if pay_monthly:
@@ -2047,20 +2153,23 @@ def save_income():
             paid_before = getattr(record, column)
             setattr(record, column, money(paid_before) + income["monthly_fee"]
                     if isinstance(paid_before, (int, float)) else income["monthly_fee"])
-        record.due = round(total - tuition_paid, 2) if tuition_due is None else tuition_due
+        record.due = round(total - tuition_discount - tuition_paid, 2) if tuition_due is None else tuition_due
 
     # Miscellaneous: its own due, separate from the monthly fee due
     misc_total_items = sum(misc_items.values())
-    misc_used = misc_total_items > 0 or misc_paid > 0 \
-        or (misc_due is not None and misc_due != round(money(record.misc_due) - misc_paid, 2))
+    misc_total = money(record.misc_due) + misc_total_items
+    misc_used = misc_total_items > 0 or misc_paid > 0 or misc_discount > 0 \
+        or (misc_due is not None and misc_due != round(misc_total - misc_discount - misc_paid, 2))
+    if misc_discount > max(0.0, misc_total):
+        return jsonify({"success": False, "error": "The misc discount cannot be more than the misc total amount"}), 400
     if misc_used:
-        total = money(record.misc_due) + misc_total_items
+        total = misc_total
         rest = misc_paid
         for field in MISC_FIELDS:
             taken, rest = take(rest, misc_items[field])
             income[field] += taken
         income["other_income"] += rest  # paying an earlier misc due, or in advance
-        record.misc_due = round(total - misc_paid, 2) if misc_due is None else misc_due
+        record.misc_due = round(total - misc_discount - misc_paid, 2) if misc_due is None else misc_due
 
     if not tuition_used and not misc_used:
         return jsonify({"success": False, "error": "Nothing to save, all amounts are empty"}), 400
@@ -2088,7 +2197,9 @@ def save_income():
     payment = Payment(
         date=today_in_dhaka(), branch=branch, class_name=class_, student_id=student_id,
         student_name=record.student_name, month=month, collected_by=current_user.username,
-        tuition_paid=tuition_paid, misc_paid=misc_paid, income=json.dumps(income), total_income=total_income,
+        tuition_paid=tuition_paid, misc_paid=misc_paid,
+        tuition_discount=tuition_discount if tuition_used else 0.0, misc_discount=misc_discount if misc_used else 0.0,
+        income=json.dumps(income), total_income=total_income,
         due_after=money(record.due), misc_due_after=money(record.misc_due), datasheet_id=row.id if total_income > 0 else None,
         # Also what the save left behind, so cancelling can tell whether the record was replaced since
         accounts_record_id=record.id,
@@ -2099,7 +2210,8 @@ def save_income():
     db.session.commit()
 
     response.update({"income": income, "total_income": total_income, "due": record.due,
-                     "misc_due": money(record.misc_due), "payment_id": payment.id})
+                     "misc_due": money(record.misc_due), "payment_id": payment.id,
+                     "tuition_discount": payment.tuition_discount, "misc_discount": payment.misc_discount})
     return jsonify(response)
 
 
@@ -2110,6 +2222,7 @@ EXPENSE_CATEGORIES = ["daily_expense", "all_rent_and_bills", "other_expenses"]
 @app.route('/api/save-expense', methods=['POST'])
 @login_required
 @roles_required(ADMIN_ROLE, SERVICE_ADMIN_ROLE)
+@internal_accounts_required("expense")
 def save_expense():
     """Save the expense page's total (all rows added up) as one DataSheet row for today, in the
     column of the ticked category."""
@@ -2155,6 +2268,8 @@ def serialize_payment(payment, latest_id):
         "collected_by": payment.collected_by,
         "tuition_paid": payment.tuition_paid,
         "misc_paid": payment.misc_paid,
+        "tuition_discount": money(payment.tuition_discount),
+        "misc_discount": money(payment.misc_discount),
         "income": json.loads(payment.income),
         "total_income": payment.total_income,
         "due_after": payment.due_after,
@@ -2169,6 +2284,7 @@ def serialize_payment(payment, latest_id):
 @app.route('/api/student-payments', methods=['POST'])
 @login_required
 @roles_required(ADMIN_ROLE, SERVICE_ADMIN_ROLE)
+@internal_accounts_required("income")
 def student_payments():
     data = request.get_json(silent=True) or {}
     branch = attendance_branch_for_current_user(data.get("branch"))
@@ -2192,6 +2308,7 @@ def student_payments():
 @app.route('/api/cancel-payment/<int:id>', methods=['POST'])
 @login_required
 @roles_required(ADMIN_ROLE, SERVICE_ADMIN_ROLE)
+@internal_accounts_required("income")
 def cancel_payment(id):
     """Undo a mistaken save: remove its data sheet row and put the student's due and month back."""
     payment = db.session.get(Payment, id)
@@ -2300,6 +2417,7 @@ def sheet_branch_for_current_user(requested_branch):
 @app.route('/api/save-balance', methods=['POST'])
 @login_required
 @roles_required(ADMIN_ROLE, SERVICE_ADMIN_ROLE)
+@internal_accounts_required("balance_sheet")
 def save_balance():
     data = request.get_json(silent=True) or {}
     branch = attendance_branch_for_current_user(data.get("branch"))
@@ -2350,6 +2468,7 @@ def save_balance():
 @app.route('/api/search-balance-sheet', methods=['POST'])
 @login_required
 @roles_required(ADMIN_ROLE, SERVICE_ADMIN_ROLE)
+@internal_accounts_required("balance_sheet")
 def search_balance_sheet():
     """One branch's balance sheet, or (Admin only) every branch added up day by day."""
     data = request.get_json(silent=True) or {}
@@ -2410,6 +2529,7 @@ DATASHEET_FIELDS = INCOME_FIELDS + ["total_income", "daily_expense", "all_rent_a
 @app.route('/api/search-datasheet', methods=['POST'])
 @login_required
 @roles_required(ADMIN_ROLE, SERVICE_ADMIN_ROLE)
+@internal_accounts_required("datasheet")
 def search_datasheet():
     """One branch's data sheet, or (Admin only) every branch added up per date."""
     data = request.get_json(silent=True) or {}
@@ -3180,6 +3300,7 @@ def read_student_form(data):
 @app.route("/api/add-student", methods=["POST"])
 @login_required
 @roles_required(ADMIN_ROLE, SERVICE_ADMIN_ROLE)
+@registration_required("student")
 def add_student():
     fields, error = read_student_form(request.get_json(silent=True) or {})
     if error:
@@ -3340,9 +3461,14 @@ def staff_id_taken(staff_id, except_id=None):
 
 @app.route("/api/add-teacher", methods=["POST"])
 @login_required
-@roles_required(ADMIN_ROLE)
+@roles_required(ADMIN_ROLE, SERVICE_ADMIN_ROLE)
+@registration_required("teacher")
 def add_teacher():
-    fields, error = read_teacher_form(request.get_json(silent=True) or {})
+    data = request.get_json(silent=True) or {}
+    # A service admin can only register teachers into their own branch
+    if current_user.role != ADMIN_ROLE:
+        data["branch"] = current_user.branch.name
+    fields, error = read_teacher_form(data)
     if error:
         return jsonify({"success": False, "error": error}), 400
     if staff_id_taken(fields["staff_id"]):
@@ -3495,6 +3621,7 @@ def staff_salary_info():
 @app.route('/api/save-staff-salary', methods=['POST'])
 @login_required
 @roles_required(ADMIN_ROLE, SERVICE_ADMIN_ROLE)
+@internal_accounts_required("expense")
 def save_staff_salary():
     """Pay a staff member. The paid amount goes into the branch's data sheet (Staff Salary column).
 
@@ -3572,6 +3699,7 @@ def save_staff_salary():
 @app.route('/api/cancel-staff-payment/<int:id>', methods=['POST'])
 @login_required
 @roles_required(ADMIN_ROLE, SERVICE_ADMIN_ROLE)
+@internal_accounts_required("expense")
 def cancel_staff_payment(id):
     """Undo a mistaken salary payment: remove its data sheet row and put the teacher's due back."""
     payment = db.session.get(StaffPayment, id)

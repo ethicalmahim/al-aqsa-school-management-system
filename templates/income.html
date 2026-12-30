@@ -280,29 +280,35 @@
                 ] %}
                 <div class="col-4 col-md-2">
                     <label class="form-label" for="month_{{ key }}">{{ label }}</label>
-                    <input type="text" id="month_{{ key }}" name="{{ key }}" class="form-control">
+                    <input type="text" id="month_{{ key }}" name="{{ key }}" class="form-control" readonly>
                 </div>
                 {% endfor %}
             </div>
 
             <div class="row g-2">
-                <div class="col-6 col-md-3">
+                <div class="col-6 col-md">
                     <label class="form-label" for="salaryPreviousDue">{{ t("Previous Due", "পূর্বের বকেয়া") }}</label>
                     <input type="text" id="salaryPreviousDue" name="salary_previous_due" class="form-control" readonly>
                 </div>
 
-                <div class="col-6 col-md-3">
+                <div class="col-6 col-md">
                     <label class="form-label" for="salaryTotal">{{ t("Total Amount", "মোট টাকা") }}</label>
                     <input type="text" id="salaryTotal" name="salary_total" inputmode="decimal" class="form-control">
                 </div>
 
-                <div class="col-6 col-md-3">
+                <!-- Discount: lowers the due only; it is not income -->
+                <div class="col-6 col-md">
+                    <label class="form-label" for="salaryDiscount">{{ t("Discount", "ছাড়") }}</label>
+                    <input type="text" id="salaryDiscount" name="salary_discount" inputmode="decimal" class="form-control">
+                </div>
+
+                <div class="col-6 col-md">
                     <label class="form-label" for="salaryPaid">{{ t("Paid Amount", "পরিশোধিত টাকা") }}</label>
                     <input type="text" id="salaryPaid" name="salary_paid" class="form-control">
                     <div id="paidSplitNote" class="form-text"></div>
                 </div>
 
-                <div class="col-6 col-md-3">
+                <div class="col-12 col-md">
                     <label class="form-label" for="salaryDue">{{ t("Due", "বকেয়া") }}</label>
                     <input type="text" id="salaryDue" name="salary_due" inputmode="decimal" class="form-control">
                 </div>
@@ -371,12 +377,18 @@
                     <input type="text" id="miscTotal" name="misc_total" class="form-control" readonly>
                 </div>
 
+                <!-- Discount: lowers the misc due only; it is not income -->
+                <div class="col-6 col-md">
+                    <label class="form-label" for="miscDiscount">{{ t("Discount", "ছাড়") }}</label>
+                    <input type="text" id="miscDiscount" name="misc_discount" inputmode="decimal" class="form-control">
+                </div>
+
                 <div class="col-6 col-md">
                     <label class="form-label" for="miscPaid">{{ t("Paid Amount", "পরিশোধিত টাকা") }}</label>
                     <input type="text" id="miscPaid" name="misc_paid" class="form-control">
                 </div>
 
-                <div class="col-12 col-md">
+                <div class="col-6 col-md">
                     <label class="form-label" for="miscDue">{{ t("Due", "বকেয়া") }}</label>
                     <input type="text" id="miscDue" name="misc_due" inputmode="decimal" class="form-control">
                 </div>
@@ -397,6 +409,7 @@
                         <th>{{ t("Date", "তারিখ") }}</th>
                         <th>{{ t("Month", "মাস") }}</th>
                         <th class="text-end">{{ t("Paid", "পরিশোধ") }}</th>
+                        <th class="text-end">{{ t("Discount", "ছাড়") }}</th>
                         <th>{{ t("Recorded as", "যে খাতে") }}</th>
                         <th class="text-end">{{ t("Due After", "পরের বকেয়া") }}</th>
                         <th>{{ t("Collected By", "আদায়কারী") }}</th>
@@ -636,8 +649,9 @@
             parts.map(([label, amount]) => `${label}: ${amount}`).join(" · ")
     }
 
-    // DUE / ADVANCE: salaryTotal - salaryPaid -> salaryDue
+    // DUE / ADVANCE: salaryTotal - salaryDiscount - salaryPaid -> salaryDue
     // One signed number: positive = still due, negative = paid in advance, 0 = settled.
+    // The discount is forgiven, not paid: it lowers the due but is never income.
     function updateSalaryDue() {
         const dueInput = document.getElementById("salaryDue")
         const paidText = document.getElementById("salaryPaid").value.trim()
@@ -647,7 +661,8 @@
             dueInput.value = ""
         } else {
             const total = parseAmount(document.getElementById("salaryTotal").value)
-            dueInput.value = Math.round((total - parseAmount(paidText)) * 100) / 100
+            const discount = parseAmount(document.getElementById("salaryDiscount").value)
+            dueInput.value = Math.round((total - discount - parseAmount(paidText)) * 100) / 100
         }
         // The misc section continues from whatever due the tuition part leaves
         updateMiscPreviousDue()
@@ -683,7 +698,8 @@
         }
 
         const total = parseAmount(document.getElementById("miscTotal").value)
-        dueInput.value = Math.round((total - parseAmount(paidText)) * 100) / 100
+        const discount = parseAmount(document.getElementById("miscDiscount").value)
+        dueInput.value = Math.round((total - discount - parseAmount(paidText)) * 100) / 100
     }
 
     ["miscAdmission", "miscBook", "miscNotebook", "miscIdCard", "miscOtherAmount"].forEach(id => {
@@ -692,6 +708,8 @@
     document.getElementById("miscSubtotal").addEventListener("input", updateMiscTotal)
     document.getElementById("miscPreviousDue").addEventListener("input", updateMiscTotal)
     document.getElementById("miscPaid").addEventListener("input", updateMiscDue)
+    document.getElementById("miscDiscount").addEventListener("input", updateMiscDue)
+    document.getElementById("salaryDiscount").addEventListener("input", updateSalaryDue)
     document.getElementById("miscTotal").addEventListener("input", updateMiscDue)
     updateMiscSubtotal()
 
@@ -747,9 +765,10 @@
         }
 
         const othersTicked = document.getElementById("feeOthers").checked
-        const tuitionUsed = !isBlank("salaryPaid") || totalEdited() || document.getElementById("feeExam").checked
+        const tuitionUsed = !isBlank("salaryPaid") || amountOf("salaryDiscount") > 0 || totalEdited() || document.getElementById("feeExam").checked
             || document.getElementById("feeMonthly").checked || othersTicked || !isBlank("salaryDue")
-        const miscUsed = !isBlank("miscPaid") || amountOf("miscSubtotal") > 0 || !isBlank("miscDue")
+        const miscUsed = !isBlank("miscPaid") || amountOf("miscDiscount") > 0 || amountOf("miscSubtotal") > 0
+            || !isBlank("miscDue")
         if (!tuitionUsed && !miscUsed) {
             alert({{ t("Please enter at least one income amount!", "অন্তত একটি আয়ের পরিমাণ লিখুন!")|tojson }})
             return
@@ -761,6 +780,16 @@
             return
         }
 
+        // A discount can only forgive what is owed, never more
+        for (const [discountId, totalId] of [["salaryDiscount", "salaryTotal"], ["miscDiscount", "miscTotal"]]) {
+            const discount = amountOf(discountId)
+            if (discount < 0 || discount > Math.max(0, amountOf(totalId))) {
+                alert({{ t("The discount must be between 0 and the total amount!", "ছাড় 0 থেকে মোট টাকার মধ্যে হতে হবে!")|tojson }})
+                document.getElementById(discountId).focus()
+                return
+            }
+        }
+
         const payload = {
             ...currentStudent,
             month: selectedMonth(),
@@ -769,6 +798,7 @@
             others: othersTicked,
             tuition_total: amountOf("salaryTotal"),
             tuition_paid: amountOf("salaryPaid"),
+            tuition_discount: amountOf("salaryDiscount"),
             tuition_due: dueOf("salaryDue"),
             misc: {
                 admission_fee: amountOf("miscAdmission"),
@@ -778,6 +808,7 @@
                 other_income: amountOf("miscOtherAmount"),
             },
             misc_paid: amountOf("miscPaid"),
+            misc_discount: amountOf("miscDiscount"),
             misc_due: dueOf("miscDue"),
         }
 
@@ -833,6 +864,8 @@
         const parts = incomeParts(result.income)
         let message = {{ t("Saved! Total income: ", "সংরক্ষিত হয়েছে! মোট আয়: ")|tojson }} + result.total_income
         if (parts) message += ` (${parts})`
+        const discount = Math.round(((result.tuition_discount || 0) + (result.misc_discount || 0)) * 100) / 100
+        if (discount > 0) message += "\n" + {{ t("Discount: ", "ছাড়: ")|tojson }} + discount
         const dueText = amount => amount < 0
             ? `${amount} ({{ t("advance", "অগ্রিম") }})`
             : String(amount)
@@ -870,6 +903,17 @@
         }
     }
 
+    // "200" or "Tuition: 200 · Misc: 50"; "-" when no discount was given
+    function discountText(p) {
+        const parts = [
+            [{{ t("Tuition", "বেতন")|tojson }}, p.tuition_discount],
+            [{{ t("Misc", "বিবিধ")|tojson }}, p.misc_discount],
+        ].filter(([, amount]) => amount > 0)
+        if (parts.length === 0) return "-"
+        if (parts.length === 1 && parts[0][0] === {{ t("Tuition", "বেতন")|tojson }}) return String(parts[0][1])
+        return parts.map(([label, amount]) => `${label}: ${amount}`).join(" · ")
+    }
+
     function renderHistory(payments) {
         historyBody.innerHTML = ""
         historyCard.classList.toggle("d-none", payments.length === 0)
@@ -882,6 +926,7 @@
             tr.appendChild(historyCell(`${day}/${month}/${year} ${p.time}`, "text-nowrap"))
             tr.appendChild(historyCell(monthOptions[p.month].text, "text-nowrap"))
             tr.appendChild(historyCell(String(p.tuition_paid + p.misc_paid), "text-end"))
+            tr.appendChild(historyCell(discountText(p), "text-end text-nowrap"))
             // The misc due left by this save, listed with the items (admission, books, ...)
             const parts = [incomeParts(p.income)]
             if (p.misc_due_after != null && (p.misc_paid > 0 || p.misc_due_after !== 0)) {
@@ -933,7 +978,7 @@
         document.getElementById("feeExam").checked = false
         document.getElementById("feeOthers").checked = false
         document.getElementById("feeOthersAmountBox").classList.add("d-none")
-        ;["salaryPaid", "feeOthersAmount", "miscAdmission", "miscBook", "miscNotebook",
+        ;["salaryPaid", "salaryDiscount", "miscDiscount", "feeOthersAmount", "miscAdmission", "miscBook", "miscNotebook",
             "miscIdCard", "miscOtherName", "miscOtherAmount", "miscPaid"].forEach(id => {
             document.getElementById(id).value = ""
         })

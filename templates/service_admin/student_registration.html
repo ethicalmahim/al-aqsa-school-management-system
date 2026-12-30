@@ -116,6 +116,31 @@
             margin-left: 4px;
         }
 
+        /* PAYMENT HISTORY MODAL */
+        .payment-table {
+            font-size: 13px;
+            margin-bottom: 0;
+        }
+
+        .payment-table thead th {
+            background: #f8f9fc;
+            white-space: nowrap;
+        }
+
+        .payment-table tfoot td {
+            font-weight: 600;
+            background: #f8f9fc;
+        }
+
+        .payment-table .cancelled td {
+            color: #9ca3af;
+            text-decoration: line-through;
+        }
+
+        .payment-table .cancelled td.col-status {
+            text-decoration: none;
+        }
+
         .status-badge {
             display: inline-block;
             padding: 3px 10px;
@@ -288,14 +313,14 @@
                         <th class="text-end">{{ t("Fixed Fee", "ধার্যকৃত বেতন") }}</th>
                         <th class="text-end">{{ t("Fixed Exam Fee", "ধার্যকৃত পরীক্ষার ফি") }}</th>
                         <th>{{ t("Status", "অবস্থা") }}</th>
-                        {% if current_user.role == "Admin" %}
+                        {% if current_user.role == "Admin" or can_open_internal_accounts("income") %}
                         <th class="col-action">{{ t("Actions", "অ্যাকশন") }}</th>
                         {% endif %}
                     </tr>
                     </thead>
                     <tbody id="studentTable">
                     <tr>
-                        <td colspan="{{ 12 if current_user.role == 'Admin' else 11 }}" class="empty-state">{{ t("Loading...", "লোড হচ্ছে...") }}</td>
+                        <td colspan="{{ 12 if current_user.role == 'Admin' or can_open_internal_accounts('income') else 11 }}" class="empty-state">{{ t("Loading...", "লোড হচ্ছে...") }}</td>
                     </tr>
                     </tbody>
                 </table>
@@ -390,10 +415,49 @@
 </div>
 
 
+<!-- PAYMENT HISTORY of one student (what the income page collected) -->
+<div class="modal fade" id="historyModal" tabindex="-1" aria-labelledby="historyModalTitle" aria-hidden="true">
+    <div class="modal-dialog modal-dialog-centered modal-dialog-scrollable modal-xl">
+        <div class="modal-content">
+            <div class="modal-header">
+                <h5 class="modal-title" id="historyModalTitle">{{ t("Payment History", "পরিশোধের ইতিহাস") }}</h5>
+                <button type="button" class="btn-close" data-bs-dismiss="modal" aria-label="{{ t("Close", "বন্ধ করুন") }}"></button>
+            </div>
+            <div class="modal-body">
+                <div class="mb-3">
+                    <div class="fw-semibold" id="historyStudent"></div>
+                    <div class="small text-muted" id="historyInfo"></div>
+                </div>
+                <div class="table-responsive">
+                    <table class="table table-bordered payment-table">
+                        <thead>
+                        <tr>
+                            <th>{{ t("Date", "তারিখ") }}</th>
+                            <th>{{ t("Month", "মাস") }}</th>
+                            <th class="text-end">{{ t("Paid", "পরিশোধ") }}</th>
+                            <th class="text-end">{{ t("Discount", "ছাড়") }}</th>
+                            <th>{{ t("Recorded as", "যে খাতে") }}</th>
+                            <th class="text-end">{{ t("Due After", "পরের বকেয়া") }}</th>
+                            <th>{{ t("Collected By", "আদায়কারী") }}</th>
+                            <th>{{ t("Status", "অবস্থা") }}</th>
+                        </tr>
+                        </thead>
+                        <tbody id="historyBody"></tbody>
+                        <tfoot id="historyFoot"></tfoot>
+                    </table>
+                </div>
+            </div>
+        </div>
+    </div>
+</div>
+
 <script src="https://cdn.jsdelivr.net/npm/bootstrap@5.3.8/dist/js/bootstrap.bundle.min.js"></script>
 <script>
     const IS_ADMIN = {{ (current_user.role == "Admin")|tojson }}
-    const COLUMN_COUNT = IS_ADMIN ? 12 : 11
+    // Payment history needs the income option (Admins always have it)
+    const CAN_VIEW_PAYMENTS = {{ can_open_internal_accounts("income")|tojson }}
+    const SHOW_ACTIONS = IS_ADMIN || CAN_VIEW_PAYMENTS
+    const COLUMN_COUNT = SHOW_ACTIONS ? 12 : 11
     const searchBtn = document.getElementById("searchBtn")
     const studentTable = document.getElementById("studentTable")
     const studentCount = document.getElementById("studentCount")
@@ -434,15 +498,158 @@
         return td
     }
 
-    // Approve (only while pending), edit and delete buttons for the admin
+    // Payment history (for anyone with the income option); approve (only while pending), edit and
+    // delete buttons for the admin
     function actionCell(s) {
         const td = cell("", "col-action")
-        if (s.status === "Pending") {
-            td.appendChild(actionButton("btn-success", "bi-check-lg", {{ t("Approve", "অনুমোদন")|tojson }}, () => approveStudent(s)))
+        if (CAN_VIEW_PAYMENTS) {
+            td.appendChild(actionButton("btn-outline-success", "bi-clock-history", {{ t("Payment history", "পরিশোধের ইতিহাস")|tojson }}, () => openHistory(s)))
         }
-        td.appendChild(actionButton("btn-outline-primary", "bi-pencil-fill", {{ t("Edit", "সম্পাদনা")|tojson }}, () => openEdit(s)))
-        td.appendChild(actionButton("btn-outline-danger", "bi-trash-fill", {{ t("Delete", "মুছুন")|tojson }}, () => deleteStudent(s)))
+        if (IS_ADMIN) {
+            if (s.status === "Pending") {
+                td.appendChild(actionButton("btn-success", "bi-check-lg", {{ t("Approve", "অনুমোদন")|tojson }}, () => approveStudent(s)))
+            }
+            td.appendChild(actionButton("btn-outline-primary", "bi-pencil-fill", {{ t("Edit", "সম্পাদনা")|tojson }}, () => openEdit(s)))
+            td.appendChild(actionButton("btn-outline-danger", "bi-trash-fill", {{ t("Delete", "মুছুন")|tojson }}, () => deleteStudent(s)))
+        }
         return td
+    }
+
+    // PAYMENT HISTORY: every save the income page made for this student, newest first (read only;
+    // payments are cancelled from the income page)
+    const historyModal = bootstrap.Modal.getOrCreateInstance(document.getElementById("historyModal"))
+    const historyBody = document.getElementById("historyBody")
+    const historyFoot = document.getElementById("historyFoot")
+    const HISTORY_COLUMNS = 8
+    let historyStudent = null
+
+    const MONTH_NAMES = [
+        {{ t("January", "জানুয়ারী")|tojson }}, {{ t("February", "ফেব্রুয়ারী")|tojson }}, {{ t("March", "মার্চ")|tojson }},
+        {{ t("April", "এপ্রিল")|tojson }}, {{ t("May", "মে")|tojson }}, {{ t("June", "জুন")|tojson }},
+        {{ t("July", "জুলাই")|tojson }}, {{ t("August", "আগস্ট")|tojson }}, {{ t("September", "সেপ্টেম্বর")|tojson }},
+        {{ t("October", "অক্টোবর")|tojson }}, {{ t("November", "নভেম্বর")|tojson }}, {{ t("December", "ডিসেম্বর")|tojson }},
+    ]
+
+    // Data sheet income columns, as on the income page
+    const INCOME_LABELS = {
+        monthly_fee: {{ t("Monthly Salary", "মাসিক বেতন")|tojson }},
+        exam_fee: {{ t("Exam Fee", "পরীক্ষার ফি")|tojson }},
+        admission_fee: {{ t("Admission Fee", "ভর্তি ফি")|tojson }},
+        book_fee: {{ t("Books", "বই")|tojson }},
+        copy_fee: {{ t("Notebooks", "খাতা")|tojson }},
+        id_card_fee: {{ t("ID Card", "আইডি কার্ড")|tojson }},
+        other_income: {{ t("Others", "অন্যান্য")|tojson }},
+    }
+
+    const round2 = amount => Math.round((Number(amount) || 0) * 100) / 100
+
+    function historyMessage(text) {
+        historyBody.innerHTML = ""
+        historyFoot.innerHTML = ""
+        const tr = document.createElement("tr")
+        const td = cell(text, "empty-state")
+        td.colSpan = HISTORY_COLUMNS
+        tr.appendChild(td)
+        historyBody.appendChild(tr)
+    }
+
+    function incomeParts(income) {
+        return Object.entries(income || {})
+            .filter(([, amount]) => amount > 0)
+            .map(([field, amount]) => `${INCOME_LABELS[field] || field}: ${amount}`)
+            .join(" · ")
+    }
+
+    // "200" or "Tuition: 200 · Misc: 50"; "-" when no discount was given
+    function discountText(p) {
+        const parts = [
+            [{{ t("Tuition", "বেতন")|tojson }}, p.tuition_discount],
+            [{{ t("Misc", "বিবিধ")|tojson }}, p.misc_discount],
+        ].filter(([, amount]) => amount > 0)
+        if (parts.length === 0) return "-"
+        if (parts.length === 1 && parts[0][0] === {{ t("Tuition", "বেতন")|tojson }}) return String(parts[0][1])
+        return parts.map(([label, amount]) => `${label}: ${amount}`).join(" · ")
+    }
+
+    function renderHistory(payments) {
+        if (payments.length === 0) {
+            historyMessage({{ t("No payments yet", "এখনো কোনো পরিশোধ নেই")|tojson }})
+            return
+        }
+
+        historyBody.innerHTML = ""
+        let totalPaid = 0
+        let totalDiscount = 0
+        payments.forEach(p => {
+            const tr = document.createElement("tr")
+            if (p.cancelled) {
+                tr.className = "cancelled"
+            } else {
+                totalPaid += p.tuition_paid + p.misc_paid
+                totalDiscount += (p.tuition_discount || 0) + (p.misc_discount || 0)
+            }
+            const [year, month, day] = p.date.split("-")
+            tr.appendChild(cell(`${day}/${month}/${year} ${p.time}`, "col-nowrap"))
+            tr.appendChild(cell(MONTH_NAMES[p.month - 1] || "-", "col-nowrap"))
+            tr.appendChild(cell(String(round2(p.tuition_paid + p.misc_paid)), "text-end"))
+            tr.appendChild(cell(discountText(p), "text-end col-nowrap"))
+            const parts = [incomeParts(p.income)]
+            if (p.misc_due_after != null && (p.misc_paid > 0 || p.misc_due_after !== 0)) {
+                parts.push({{ t("Misc Due", "বিবিধ বকেয়া")|tojson }} + `: ${p.misc_due_after}`)
+            }
+            tr.appendChild(cell(parts.filter(Boolean).join(" · ") || "-"))
+            tr.appendChild(cell(p.due_after == null ? "-" : String(p.due_after), "text-end"))
+            tr.appendChild(cell(p.collected_by))
+            tr.appendChild(cell(p.cancelled
+                ? {{ t("Cancelled", "বাতিল")|tojson }} + (p.cancelled_by ? ` (${p.cancelled_by})` : "")
+                : {{ t("Saved", "সংরক্ষিত")|tojson }}, "col-status col-nowrap"))
+            historyBody.appendChild(tr)
+        })
+
+        // Cancelled payments are left out of the totals
+        historyFoot.innerHTML = ""
+        const tr = document.createElement("tr")
+        const label = cell({{ t("Total", "মোট")|tojson }})
+        label.colSpan = 2
+        tr.appendChild(label)
+        tr.appendChild(cell(String(round2(totalPaid)), "text-end"))
+        tr.appendChild(cell(String(round2(totalDiscount)), "text-end"))
+        const rest = cell("")
+        rest.colSpan = HISTORY_COLUMNS - 4
+        tr.appendChild(rest)
+        historyFoot.appendChild(tr)
+
+        // The newest active payment holds the student's current dues
+        const latest = payments.find(p => !p.cancelled)
+        if (latest) {
+            document.getElementById("historyInfo").textContent =
+                `{{ t("Current due", "বর্তমান বকেয়া") }}: ${latest.due_after ?? 0} · {{ t("Misc due", "বিবিধ বকেয়া") }}: ${latest.misc_due_after ?? 0}`
+        }
+    }
+
+    async function openHistory(s) {
+        historyStudent = s
+        document.getElementById("historyStudent").textContent =
+            `${s.student_name} · {{ t("Class", "শ্রেণী") }} ${s.class_name} · {{ t("Roll", "রোল") }} ${s.roll} · ${s.branch}`
+        document.getElementById("historyInfo").textContent = ""
+        historyMessage({{ t("Loading...", "লোড হচ্ছে...")|tojson }})
+        historyModal.show()
+
+        try {
+            const response = await fetch("/api/student-payments", {
+                method: "POST",
+                headers: {"Content-Type": "application/json"},
+                body: JSON.stringify({branch: s.branch, class: s.class_name, student_id: s.roll})
+            })
+            const result = await response.json().catch(() => ({}))
+            if (!response.ok || !result.success) throw new Error(result.error || "Request failed: " + response.status)
+            if (historyStudent !== s) return  // another student was opened meanwhile
+            renderHistory(result.data)
+        } catch (error) {
+            console.error(error)
+            if (historyStudent !== s) return
+            historyMessage({{ t("Could not load the payment history: ", "পরিশোধের ইতিহাস লোড করা যায়নি: ")|tojson }} + error.message)
+        }
     }
 
     function actionButton(style, icon, label, onClick) {
@@ -479,7 +686,7 @@
             tr.appendChild(cell(s.fixed_fee == null ? "-" : String(Number(s.fixed_fee)), "col-nowrap text-end"))
             tr.appendChild(cell(s.fixed_exam_fee == null ? "-" : String(Number(s.fixed_exam_fee)), "col-nowrap text-end"))
             tr.appendChild(statusCell(s.status))
-            if (IS_ADMIN) tr.appendChild(actionCell(s))
+            if (SHOW_ACTIONS) tr.appendChild(actionCell(s))
             studentTable.appendChild(tr)
         })
     }

@@ -400,12 +400,14 @@
             </a>
             {% endif %}
 
+            {% if current_user.has_internal_accounts_access %}
             <a href="{{ url_for('internal_accounts') }}" class="card-link">
                 <div class="card-btn t-green">
                     <div class="icon-circle"><i class="bi bi-journal-bookmark-fill"></i></div>
                     <div class="card-title">{{ t("Internal Accounts", "অভ্যন্তরীণ হিসাব") }}</div>
                 </div>
             </a>
+            {% endif %}
 
             {% if current_user.has_results_option_access %}
             <a href="{{ url_for('result') }}" class="card-link">
@@ -455,12 +457,23 @@
                 </div>
             </a>
 
+            {% if current_user.has_student_registration_access %}
             <a href="{{ url_for('student_registration') }}" class="card-link">
                 <div class="card-btn t-green">
                     <div class="icon-circle"><i class="bi bi-person-plus-fill"></i></div>
                     <div class="card-title">{{ t("Student Registration", "শিক্ষার্থী নিবন্ধন") }}</div>
                 </div>
             </a>
+            {% endif %}
+
+            {% if current_user.has_teacher_registration_access %}
+            <a href="{{ url_for('teacher_registration') }}" class="card-link">
+                <div class="card-btn t-orange">
+                    <div class="icon-circle"><i class="bi bi-person-badge-fill"></i></div>
+                    <div class="card-title">{{ t("Teacher Registration", "শিক্ষক নিবন্ধন") }}</div>
+                </div>
+            </a>
+            {% endif %}
         </div>
     </div>
 

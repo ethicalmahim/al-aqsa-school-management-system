@@ -240,7 +240,8 @@
     <!-- HEADER -->
     <div class="header">
         <div class="d-flex align-items-center gap-2">
-            <a href="{{ url_for('admin_dashboard') }}" class="btn btn-light border rounded-3">
+            <a href="{{ url_for('admin_dashboard') if current_user.role == 'Admin' else url_for('service_admin_dashboard') }}"
+               class="btn btn-light border rounded-3">
                 <i class="bi bi-house-door-fill"></i>
             </a>
 
@@ -263,6 +264,7 @@
         <!-- FILTERS -->
         <div class="filter-card">
             <div class="row g-2 align-items-end">
+                {% if current_user.role == "Admin" %}
                 <div class="col-6 col-md">
                     <label class="form-label" for="branchFilter">{{ t("Branch", "ব্রাঞ্চ") }}</label>
                     <select id="branchFilter" class="form-select">
@@ -272,6 +274,10 @@
                         {% endfor %}
                     </select>
                 </div>
+                {% else %}
+                <!-- A service admin only works with their own branch's teachers -->
+                <input type="hidden" id="branchFilter" value="{{ current_user.branch.name }}">
+                {% endif %}
 
                 <div class="col-6 col-md">
                     <label class="form-label" for="textFilter">{{ t("Name / Staff ID", "নাম / স্টাফ আইডি") }}</label>
@@ -317,7 +323,7 @@
                         <th>{{ t("Mobile", "মোবাইল") }}</th>
                         <th>{{ t("Joining Date", "যোগদানের তারিখ") }}</th>
                         <th class="text-end">{{ t("Monthly Salary", "মাসিক বেতন") }}</th>
-                        <th class="col-action"><span class="visually-hidden">{{ t("Actions", "অ্যাকশন") }}</span></th>
+                        <th class="col-action">{{ t("Actions", "অ্যাকশন") }}</th>
                     </tr>
                     </thead>
                     <tbody id="teacherTable">
@@ -403,10 +409,14 @@
                         <div class="col-6 col-md-3">
                             <label class="form-label" for="branch">{{ t("Branch", "ব্রাঞ্চ") }}</label>
                             <select id="branch" name="branch" class="form-select" required>
+                                {% if current_user.role == "Admin" %}
                                 <option value="">{{ t("Select", "নির্বাচন") }}</option>
                                 {% for branch in get_branches() %}
                                 <option value="{{ branch.name }}">{{ branch.name }}</option>
                                 {% endfor %}
+                                {% else %}
+                                <option value="{{ current_user.branch.name }}">{{ current_user.branch.name }}</option>
+                                {% endif %}
                             </select>
                         </div>
 
@@ -624,16 +634,17 @@
                     aria-label="{{ t("Salary payment history", "বেতন পরিশোধের ইতিহাস") }}"
                     title="{{ t("Salary payment history", "বেতন পরিশোধের ইতিহাস") }}">
                 <i class="bi bi-clock-history"></i>
-            </button>
+            </button>{% if current_user.role == "Admin" %}
             <button type="button" class="btn btn-sm btn-outline-primary edit-btn" aria-label="Edit">
                 <i class="bi bi-pencil-fill"></i>
             </button>
             <button type="button" class="btn btn-sm btn-outline-danger delete-btn" aria-label="Delete">
                 <i class="bi bi-trash-fill"></i>
-            </button>`
+            </button>{% endif %}`
         actions.querySelector(".history-btn").addEventListener("click", () => openHistory(t))
-        actions.querySelector(".edit-btn").addEventListener("click", () => openEdit(t))
-        actions.querySelector(".delete-btn").addEventListener("click", () => deleteTeacher(t))
+        // Editing and deleting teachers is for Admins only, as with students
+        actions.querySelector(".edit-btn")?.addEventListener("click", () => openEdit(t))
+        actions.querySelector(".delete-btn")?.addEventListener("click", () => deleteTeacher(t))
         tr.appendChild(actions)
         return tr
     }
